@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>News</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d0d0f" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="News">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="bar"></div>
+<header class="top" id="top"></header>
+<main id="view"></main>
+<nav class="tabs" id="tabs" aria-label="Sections"><div class="tabin"></div></nav>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<div class="sheetwrap" id="relSheet">
+  <div class="scrim" data-act="close"></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Release">
+    <div class="sheethead"><i class="grab"></i><button class="x" data-act="close" aria-label="Close"></button></div>
+    <div class="sbody"></div>
+  </div>
+</div>
+<div class="sheetwrap" id="setSheet">
+  <div class="scrim" data-act="close"></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Settings">
+    <div class="sheethead"><i class="grab"></i><button class="x" data-act="close" aria-label="Close"></button></div>
+    <div class="sbody"></div>
+  </div>
+</div>
+
+<noscript>News needs JavaScript.</noscript>
+<script src="app.js"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js').catch(function () {});
+  });
+}
+</script>
+</body>
+</html>
