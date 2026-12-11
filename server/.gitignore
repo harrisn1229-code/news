@@ -1,0 +1,5 @@
+.env
+data/
+ts-state/
+downloads/
+__pycache__/

@@ -1,5 +1,5 @@
 /* News service worker: network-first app shell, offline fallback. */
-const VERSION = 'news-v1';
+const VERSION = 'news-v2';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
   'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
@@ -19,7 +19,7 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  // Only same-origin files; never touch api.deezer.com / api.github.com / image CDNs.
+  // Only same-origin files; never touch api.deezer.com / api.github.com / image CDNs / the download server.
   if (url.origin !== self.location.origin) return;
   e.respondWith((async () => {
     try {

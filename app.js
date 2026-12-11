@@ -19,7 +19,10 @@ const I = {
   gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   refresh: '<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 5v6h-6"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
-  close: '<path d="M6 6l12 12M18 6L6 18"/>'
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  videos: '<rect x="3" y="5" width="18" height="14" rx="3.5"/><path d="M10.2 9.3v5.4l4.6-2.7z"/>',
+  dl: '<path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M5 19.5h14"/>',
+  save: '<path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M6.5 11H6a2 2 0 00-2 2v5.5a2 2 0 002 2h12a2 2 0 002-2V13a2 2 0 00-2-2h-.5"/>'
 };
 const svg = (name, extra = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" ${extra}>${I[name]}</svg>`;
 const PLAY = '<svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>';
@@ -80,15 +83,19 @@ function blank() {
   return {
     follows: [], unfollowed: {}, seen: [], cache: {}, lastRefresh: 0,
     settings: { months: 6, showCompilations: false }, settingsAt: 0,
-    sync: { ...DEFAULT_SYNC }, suggest: null
+    sync: { ...DEFAULT_SYNC }, suggest: null,
+    dl: { url: '', token: '', quality: '1080' }   // YouTube download server; device-only, never synced
   };
 }
+const QUALITIES = [['480', '480p'], ['720', '720p'], ['1080', '1080p'], ['best', 'Best']];
 function normalize(o) {
   const b = blank(), s = { ...b, ...o };
   s.settings = { ...b.settings, ...(o.settings || {}) };
   if (![3, 6, 12].includes(+s.settings.months)) s.settings.months = 6;
   s.settings.months = +s.settings.months;
   s.sync = { ...b.sync, ...(o.sync || {}) };
+  s.dl = { ...b.dl, ...(o.dl || {}) };
+  if (!QUALITIES.some(q => q[0] === s.dl.quality)) s.dl.quality = '1080';
   s.follows = (Array.isArray(o.follows) ? o.follows : []).filter(f => f && f.id != null)
     .map(f => ({ id: String(f.id), name: f.name || '', picture: f.picture || '', followedAt: +f.followedAt || now() }));
   s.unfollowed = {};
@@ -348,9 +355,9 @@ const skelRows = n => Array.from({ length: n }, () => '<div class="rel"><div cla
 const skelPeople = n => Array.from({ length: n }, () => '<div class="row"><div class="ph sk"></div><div class="meta"><i class="sk l1"></i><i class="sk l2"></i></div></div>').join('');
 
 /* ---- tabs ---- */
-const TABS = [['feed', 'Feed'], ['following', 'Following'], ['find', 'Find']];
+const TABS = [['feed', 'Feed'], ['following', 'Following'], ['find', 'Find'], ['videos', 'Videos']];
 $('#tabs .tabin').innerHTML = TABS.map(([id, label]) =>
-  `<a class="tab" href="#${id}" data-tab="${id}">${svg(id)}<span>${label}</span>${id === 'feed' ? '<b class="pill" id="badge"></b>' : ''}</a>`).join('');
+  `<a class="tab" href="#${id}" data-tab="${id}">${svg(id)}<span>${label}</span>${id === 'feed' ? '<b class="pill" id="badge"></b>' : id === 'videos' ? '<b class="pill" id="vbadge"></b>' : ''}</a>`).join('');
 function activateTab(t) { $$('.tab').forEach(a => a.classList.toggle('on', a.dataset.tab === t)); }
 function updateBadge() {
   const n = unseenCount(), b = $('#badge');
@@ -366,6 +373,10 @@ function renderTop() {
     h = `<button class="iconbtn" data-act="back" aria-label="Back">${svg('back')}</button><span class="grow"></span>${gear}`;
   } else if (cur.tab === 'find') {
     h = `<input id="q" class="search" type="search" placeholder="Search artists" aria-label="Search artists" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(find.q)}">${gear}`;
+  } else if (cur.tab === 'videos') {
+    h = dlOn()
+      ? `<input id="vq" class="search" type="search" placeholder="Search YouTube or paste a link" aria-label="Search YouTube" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(DL.q)}">${gear}`
+      : `<h1 class="title">Videos</h1>${gear}`;
   } else if (cur.tab === 'feed') {
     h = `<h1 class="title">Music</h1>${unseenCount() ? '<button class="txtbtn" data-act="markall">Mark all seen</button>' : ''}
       <button class="iconbtn${refreshing ? ' spin' : ''}" data-act="refresh" aria-label="Refresh">${svg('refresh')}</button>${gear}`;
@@ -500,7 +511,8 @@ function heroHtml(a) {
 function linksHtml(a) {
   const q = enc(a.name || '');
   const l = (href, label) => `<a class="btn" href="${esc(href)}" target="_blank" rel="noopener">${label}</a>`;
-  return `<div class="links">${safeUrl(a.link) ? l(a.link, 'Deezer') : ''}${l('https://news.google.com/search?q=' + q, 'News')}${l('https://www.songkick.com/search?query=' + q, 'Tour dates')}</div>`;
+  const vids = dlOn() && a.name ? `<button class="btn" data-act="ytsearch" data-q="${esc(a.name)}">Videos</button>` : '';
+  return `<div class="links">${safeUrl(a.link) ? l(a.link, 'Deezer') : ''}${vids}${l('https://news.google.com/search?q=' + q, 'News')}${l('https://www.songkick.com/search?query=' + q, 'Tour dates')}</div>`;
 }
 function renderDisco() {
   const el = $('#adisco'); if (!el) return;
@@ -557,6 +569,7 @@ function releaseHtml(b, d) {
   return `${img(a.big || a.cover, 'bigcov')}<h2 class="rtitle">${esc(a.title)}</h2>
     ${a.artistId ? `<a class="rartist" href="#artist-${esc(a.artistId)}">${esc(a.artistName)}</a>` : ''}
     <div class="rmeta">${meta}</div>${tracks}
+    ${dlOn() ? `<div id="rvids"><h2 class="sec">Videos</h2><div class="vlist">${skelVid(2)}</div></div>` : ''}
     <div class="listen">${safeUrl(a.link) ? link(a.link, 'Deezer') : ''}${link('https://open.spotify.com/search/' + q, 'Spotify')}
     ${link('https://music.apple.com/us/search?term=' + q, 'Apple Music')}${link('https://www.youtube.com/results?search_query=' + q, 'YouTube')}</div>`;
 }
@@ -577,10 +590,398 @@ async function openRelease(id) {
   if (tok !== relTok) return;
   relSheet.set(releaseHtml({ ...base, ...(d.failed ? {} : { cover: d.cover, big: d.big }) }, d.failed ? d : { ...d, artistName: d.artistName || base.artistName }));
   syncPlayer();
+  if (dlOn()) loadRelVideos(tok, `${d.artistName || base.artistName || ''} ${d.title || base.title || ''}`.trim());
+}
+/* YouTube matches for a release, with Video / MP3 download buttons. */
+function loadRelVideos(tok, q) {
+  const box = () => (tok === relTok ? $('#rvids') : null);
+  if (!q) { if (box()) box().innerHTML = ''; return; }
+  if (!DL.loaded || now() - DL.at > 10e3) loadJobs();
+  searchYT(q, 4).then(({ items }) => {
+    const el = box(); if (!el) return;
+    el.innerHTML = items.length ? `<h2 class="sec">Videos</h2><div class="vlist">${items.map(ytRow).join('')}</div>` : '';
+    syncDlButtons();
+  }, e => {
+    const el = box(); if (el) el.innerHTML = `<h2 class="sec">Videos</h2><div class="note">${esc(errMsg(e))}</div>`;
+  });
 }
 function closeRelease() {
   if (!relOpen) return;
   relOpen = false; relTok++; relSheet.close(); stopAudio('r');
+}
+
+/* ======================= Downloads (YouTube via own yt-dlp server) =======================
+   The server (server/ in this repo) runs on Hyperion1 and is reached over Tailscale HTTPS.
+   It keeps the files and the job list; this app searches, queues, plays and saves to the device. */
+const DL = { jobs: [], loaded: false, at: 0, err: '', q: '', results: null, playlist: null, loading: false, sErr: '', tok: 0 };
+const openGroups = new Set();     // expanded playlist groups in Downloads
+const ACTIVE = new Set(['queued', 'downloading', 'processing']);
+const ytIdx = new Map();          // videoId -> search item
+const saves = new Map();          // jobId -> {p, file} while saving to this device
+const dlOn = () => !!(S.dl.url && S.dl.token);
+const dlBase = () => S.dl.url.trim().replace(/\/+$/, '');
+const looksUrl = q => /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\//i.test(q.trim()) || /^https?:\/\//i.test(q.trim());
+const normQ = q => { q = q.trim(); return looksUrl(q) && !/^https?:\/\//i.test(q) ? 'https://' + q : q; };
+const clock = s => { s = Math.round(+s || 0); return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : mmss(s); };
+function fmtSize(b) {
+  b = +b || 0;
+  if (b >= 1e9) return (b / 1e9).toFixed(1) + ' GB';
+  if (b >= 1e6) return Math.round(b / 1e6) + ' MB';
+  return Math.max(1, Math.round(b / 1e3)) + ' KB';
+}
+function views(n) {
+  n = +n || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, '') + 'B views';
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M views';
+  if (n >= 1e3) return Math.round(n / 1e3) + 'K views';
+  return n + ' views';
+}
+function errMsg(e) {
+  const m = (e && e.message) || '';
+  if (e && (e.name === 'TypeError' || /failed to fetch|load failed|networkerror/i.test(m))) {
+    return /^http:/i.test(dlBase()) && location.protocol === 'https:' ? 'Use the server’s https:// address' : 'Can’t reach the server. Is Tailscale on?';
+  }
+  return m || 'Something went wrong';
+}
+async function api(path, opts = {}) {
+  const headers = { Authorization: 'Bearer ' + S.dl.token };
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(dlBase() + path, { ...opts, headers, cache: 'no-store' });
+  let j = null; try { j = await res.json(); } catch (e) { /* empty body */ }
+  if (!res.ok) throw new Error(res.status === 401 ? 'Bad token' : (j && j.error) || 'Error ' + res.status);
+  return j || {};
+}
+const fileUrl = (j, attach) => `${dlBase()}/api/files/${enc(j.id)}?t=${enc(S.dl.token)}${attach ? '&dl=1' : ''}`;
+const mimeOf = j => (j.kind === 'mp3' ? 'audio/mpeg' : /\.webm$/i.test(j.filename || '') ? 'video/webm' : 'video/mp4');
+
+/* -> {items, playlist}. A pasted playlist link returns its videos plus playlist info. */
+function searchYT(q, n) {
+  return memo(`y${n}|${q}`, 10 * 60e3, async () => {
+    const r = await api(`/api/search?q=${enc(q)}&n=${n}`);
+    const items = r.items || [];
+    items.forEach(it => ytIdx.set(it.id, it));
+    return { items, playlist: r.playlist || null };
+  });
+}
+
+/* ---- jobs ---- */
+let pollTimer = 0;
+async function loadJobs() {
+  if (!dlOn()) return;
+  const before = new Map(DL.jobs.map(j => [j.id, j.status])), wasLoaded = DL.loaded;
+  try {
+    DL.jobs = (await api('/api/downloads')).jobs || [];
+    DL.err = '';
+    if (wasLoaded) DL.jobs.forEach(j => {
+      const p = before.get(j.id);
+      if (p && p !== j.status && j.status === 'done') toast('Downloaded: ' + (j.title || 'video'));
+      if (p && p !== j.status && j.status === 'error') toast('Download failed: ' + (j.title || 'video'));
+    });
+  } catch (e) { DL.err = errMsg(e); }
+  DL.loaded = true; DL.at = now();
+  afterJobs();
+}
+function afterJobs() { renderJobs(); syncDlButtons(); schedulePoll(); }
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (!dlOn() || document.visibilityState !== 'visible' || !DL.jobs.some(j => ACTIVE.has(j.status))) return;
+  const watching = (cur && cur.kind === 'tab' && cur.tab === 'videos') || relOpen;
+  pollTimer = setTimeout(loadJobs, watching ? 1500 : 6000);
+}
+function upsertJob(j) {
+  const i = DL.jobs.findIndex(x => x.id === j.id);
+  if (i >= 0) DL.jobs[i] = j; else DL.jobs.unshift(j);
+  afterJobs();
+}
+const jobFor = (vid, kind) => DL.jobs.filter(j => j.videoId === vid && j.kind === kind)
+  .sort((a, b) => (a.status === 'error') - (b.status === 'error') || b.createdAt - a.createdAt)[0];
+
+async function startDownload(vid, kind) {
+  const it = ytIdx.get(vid); if (!it) return;
+  const j = jobFor(vid, kind);
+  if (j && j.status === 'done') { toast('Already in Videos'); return; }
+  if (j && ACTIVE.has(j.status)) return;
+  try {
+    if (j) upsertJob((await api(`/api/downloads/${enc(j.id)}/retry`, { method: 'POST' })).job);
+    else {
+      const body = { url: it.url, kind, title: it.title, channel: it.channel, thumbnail: it.thumbnail, duration: it.duration };
+      if (kind === 'video') body.quality = S.dl.quality;
+      upsertJob((await api('/api/downloads', { method: 'POST', body: JSON.stringify(body) })).job);
+    }
+    toast(kind === 'mp3' ? 'Downloading MP3' : 'Downloading video');
+  } catch (e) { toast(errMsg(e)); }
+}
+async function downloadPlaylist(kind) {
+  const p = DL.playlist; if (!p) return;
+  try {
+    const body = { url: p.url, kind };
+    if (kind === 'video') body.quality = S.dl.quality;
+    const r = await api('/api/playlists', { method: 'POST', body: JSON.stringify(body) });
+    (r.jobs || []).forEach(j => { const i = DL.jobs.findIndex(x => x.id === j.id); if (i >= 0) DL.jobs[i] = j; else DL.jobs.unshift(j); });
+    afterJobs();
+    toast(r.added ? `Downloading ${r.added} ${kind === 'mp3' ? 'MP3s' : 'videos'}` : 'Already downloaded');
+  } catch (e) { toast(errMsg(e)); }
+}
+async function retryPlaylist(pid, kind) {
+  try {
+    const r = await api(`/api/playlists/${enc(pid)}/retry?kind=${enc(kind)}`, { method: 'POST' });
+    (r.jobs || []).forEach(j => { const i = DL.jobs.findIndex(x => x.id === j.id); if (i >= 0) DL.jobs[i] = j; });
+    afterJobs();
+  } catch (e) { toast(errMsg(e)); }
+}
+async function deletePlaylist(pid, kind) {
+  try {
+    await api(`/api/playlists/${enc(pid)}?kind=${enc(kind)}`, { method: 'DELETE' });
+    DL.jobs = DL.jobs.filter(j => { const hit = j.playlistId === pid && j.kind === kind; if (hit) saves.delete(j.id); return !hit; });
+    openGroups.delete(`p${pid}|${kind}`);
+    if (vidSheet.isOpen && !DL.jobs.some(j => j.id === vidSheet.body.dataset.job)) closeVid();
+    afterJobs(); toast('Removed playlist');
+  } catch (e) { toast(errMsg(e)); }
+}
+async function retryJob(id) {
+  try { upsertJob((await api(`/api/downloads/${enc(id)}/retry`, { method: 'POST' })).job); } catch (e) { toast(errMsg(e)); }
+}
+async function deleteJob(id) {
+  try {
+    await api(`/api/downloads/${enc(id)}`, { method: 'DELETE' });
+    DL.jobs = DL.jobs.filter(j => j.id !== id); saves.delete(id);
+    if (vidSheet.isOpen && vidSheet.body.dataset.job === id) closeVid();
+    afterJobs(); toast('Removed');
+  } catch (e) { toast(errMsg(e)); }
+}
+
+/* ---- markup ---- */
+const kindLabel = j => (j.kind === 'mp3' ? 'MP3' : j.quality && j.quality !== 'best' ? j.quality + 'p' : 'MP4');
+function statusText(j) {
+  switch (j.status) {
+    case 'queued': return 'Queued';
+    case 'downloading': return [Math.round((j.progress || 0) * 100) + '%', j.speed ? fmtSize(j.speed) + '/s' : '', j.eta ? clock(j.eta) + ' left' : ''].filter(Boolean).join(' · ');
+    case 'processing': return j.kind === 'mp3' ? 'Converting to MP3' : 'Finishing';
+    case 'error': return (j.error || 'Failed').replace(/^\[\w+\]\s*[\w-]+:\s*/, '');
+    default: return [j.size ? fmtSize(j.size) : '', j.duration ? clock(j.duration) : ''].filter(Boolean).join(' · ');
+  }
+}
+const jobSig = j => [j.status, j.title, j.channel, j.thumbnail, j.filename, j.size, j.error, j.duration].join('|');
+const dbtn = (act, label, icon, attrs = '', cls = '') => `<button class="dbtn ${cls}" data-act="${act}" ${attrs}>${icon ? svg(icon) : ''}<span>${label}</span></button>`;
+const saveBtn = (j, cls = 'dbtn') => `<button class="${cls}" data-act="vsave" data-job="${esc(j.id)}">${svg('save')}<span>Save</span></button>`;
+/* compact: a track inside a playlist group (number instead of thumbnail, no channel line) */
+function jobRow(j, compact) {
+  const ja = `data-job="${esc(j.id)}"`, active = ACTIVE.has(j.status);
+  let acts;
+  if (j.status === 'done') acts = dbtn('vplay', 'Play', '', ja, 'pri') + saveBtn(j) + dbtn('vdel', 'Remove', '', ja);
+  else if (j.status === 'error') acts = dbtn('vretry', 'Retry', '', ja, 'pri') + dbtn('vdel', 'Remove', '', ja);
+  else acts = dbtn('vdel', 'Cancel', '', ja);
+  const lead = compact ? 'vnum' : 'vthumb';
+  const inner = compact ? esc(j.playlistIndex || '') : `${img(j.thumbnail)}${j.duration ? `<em class="vdur">${clock(j.duration)}</em>` : ''}`;
+  return `<div class="vrow${compact ? ' tight' : ''}" data-job="${esc(j.id)}" data-sig="${esc(jobSig(j))}">
+    ${j.status === 'done' ? `<button class="${lead}" data-act="vplay" ${ja} aria-label="Play">${inner}</button>` : `<span class="${lead}">${inner}</span>`}
+    <div class="meta"><span class="t2">${esc(j.title || j.url)}</span>${compact ? '' : `<span class="ar">${esc(j.channel || '')}</span>`}
+      <span class="sub"><em class="badge">${esc(kindLabel(j))}</em><span class="vstat${j.status === 'error' ? ' err' : ''}">${esc(statusText(j))}</span></span>
+      ${active ? `<i class="vprog" style="--p:${(j.progress || 0).toFixed(3)}"></i>` : ''}
+      <div class="vact">${acts}</div></div></div>`;
+}
+const ytRow = it => `<div class="vrow"><a class="vthumb" href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener" aria-label="Open on YouTube">${img(it.thumbnail)}${it.duration ? `<em class="vdur">${clock(it.duration)}</em>` : ''}</a>
+  <div class="meta"><span class="t2">${esc(it.title)}</span><span class="ar">${esc([it.channel, it.views ? views(it.views) : ''].filter(Boolean).join(' · '))}</span>
+  <div class="vact">${['video', 'mp3'].map(k => dbtn('dl', k === 'mp3' ? 'MP3' : 'Video', 'dl', `data-vid="${esc(it.id)}" data-kind="${k}"`)).join('')}</div></div></div>`;
+const skelVid = n => Array.from({ length: n }, () => '<div class="vrow"><span class="vthumb sk"></span><div class="meta"><i class="sk l1"></i><i class="sk l2"></i></div></div>').join('');
+
+/* ---- rendering ---- */
+function videosHtml() {
+  if (!dlOn()) return `<div class="empty"><span>Download YouTube videos and MP3s to Hyperion1, then play or save them on any device.</span><button class="btn pri" data-act="settings">Connect server</button></div>`;
+  return '<div id="vres"></div><section><h2 class="sec">Downloads</h2><div class="vlist" id="vjobs"></div></section>';
+}
+function renderVidResults() {
+  const box = $('#vres'); if (!box) return;
+  const head = '<h2 class="sec">Results</h2>';
+  if (!DL.q.trim() || (!DL.loading && !DL.sErr && !DL.results)) box.innerHTML = '';
+  else if (DL.loading) box.innerHTML = `${head}<div class="vlist">${skelVid(4)}</div>`;
+  else if (DL.sErr) box.innerHTML = `${head}<div class="empty sm"><span>${esc(DL.sErr)}</span><button class="btn" data-act="vsearch">Retry</button></div>`;
+  else if (!DL.results.length) box.innerHTML = `${head}<div class="note">No results.</div>`;
+  else if (DL.playlist) {
+    const p = DL.playlist, n = p.count || DL.results.length;
+    box.innerHTML = `<h2 class="sec">Playlist</h2><div class="plcard">
+      <span class="vthumb">${img(DL.results[0].thumbnail)}<em class="vdur">${n} videos</em></span>
+      <div class="meta"><span class="t2">${esc(p.title || 'Playlist')}</span><span class="ar">${esc(p.channel || '')}</span>
+      <div class="vact">${dbtn('pldl', 'All as Video', 'dl', 'data-kind="video"', 'pri')}${dbtn('pldl', 'All as MP3', 'dl', 'data-kind="mp3"', 'pri')}</div></div></div>
+      <h2 class="sec">Videos</h2><div class="vlist">${DL.results.map(ytRow).join('')}</div>`;
+  } else box.innerHTML = `${head}<div class="vlist">${DL.results.map(ytRow).join('')}</div>`;
+  syncDlButtons();
+}
+/* Downloads list units: single jobs, or one group per playlist+kind (newest first). */
+function jobUnits() {
+  const out = [], groups = new Map();
+  for (const j of DL.jobs) {
+    if (!j.playlistId) { out.push({ key: 'j' + j.id, job: j }); continue; }
+    const k = `p${j.playlistId}|${j.kind}`;
+    let g = groups.get(k);
+    if (!g) { g = { key: k, pid: j.playlistId, kind: j.kind, title: j.playlistTitle, jobs: [] }; groups.set(k, g); out.push(g); }
+    g.jobs.push(j);
+  }
+  groups.forEach(g => g.jobs.sort((a, b) => (a.playlistIndex || 0) - (b.playlistIndex || 0)));
+  return out;
+}
+const unitSig = u => (u.job ? jobSig(u.job) : (u.title || '') + '~' + u.jobs.map(j => j.id + jobSig(j)).join('~'));
+function groupStats(g) {
+  const n = g.jobs.length, c = { done: 0, error: 0, active: 0 };
+  let p = 0;
+  g.jobs.forEach(j => { if (j.status === 'done') { c.done++; p += 1; } else if (j.status === 'error') c.error++; else { c.active++; p += j.progress || 0; } });
+  return { n, ...c, p: n ? p / n : 0 };
+}
+function groupStatus(s) {
+  return [`${s.done} of ${s.n} done`, s.active ? `${s.active} to go` : '', s.error ? `${s.error} failed` : ''].filter(Boolean).join(' · ');
+}
+function groupHtml(g) {
+  const s = groupStats(g), pa = `data-pid="${esc(g.pid)}" data-kind="${esc(g.kind)}"`;
+  const acts = (s.error ? dbtn('plretry', 'Retry failed', '', pa, 'pri') : '') + dbtn('pldel', s.active ? 'Cancel all' : 'Remove all', '', pa);
+  return `<details class="vgroup" data-key="${esc(g.key)}" data-sig="${esc(unitSig(g))}"${openGroups.has(g.key) ? ' open' : ''}>
+    <summary class="vrow"><span class="vthumb">${img((g.jobs[0] || {}).thumbnail)}<em class="vdur">${s.n} videos</em></span>
+      <div class="meta"><span class="t2">${esc(g.title || 'Playlist')}</span><span class="ar more">Playlist</span>
+        <span class="sub"><em class="badge">${esc(kindLabel(g.jobs[0] || g))}</em><span class="vstat gstat${s.error ? ' err' : ''}">${esc(groupStatus(s))}</span></span>
+        ${s.active ? `<i class="vprog gprog" style="--p:${s.p.toFixed(3)}"></i>` : ''}
+        <div class="vact">${acts}</div></div></summary>
+    <div class="vsub">${g.jobs.map(j => jobRow(j, true)).join('')}</div></details>`;
+}
+const unitHtml = u => (u.job ? jobRow(u.job).replace('<div class="vrow"', `<div class="vrow" data-key="${esc(u.key)}"`) : groupHtml(u));
+function patchProgress(r, j) {
+  const p = $('.vprog', r); if (p) p.style.setProperty('--p', (j.progress || 0).toFixed(3));
+  const s = $('.vstat', r); if (s) s.textContent = statusText(j);
+}
+function renderJobs() {
+  const n = DL.jobs.filter(j => ACTIVE.has(j.status)).length, vb = $('#vbadge');
+  if (vb) vb.textContent = n ? (n > 99 ? '99+' : String(n)) : '';
+  const box = $('#vjobs'); if (!box) return;
+  const setMode = (mode, html) => { box.dataset.mode = mode; box.innerHTML = html; };
+  if (!DL.loaded) return setMode('sk', skelVid(3));
+  if (DL.err && !DL.jobs.length) return setMode('err', `<div class="empty sm"><span>${esc(DL.err)}</span><button class="btn" data-act="vreload">Retry</button></div>`);
+  if (!DL.jobs.length) return setMode('none', '<div class="note">Nothing downloaded yet. Search above, or paste a video or playlist link.</div>');
+  const units = jobUnits(), els = [...box.children];
+  if (box.dataset.mode !== 'list' || els.map(e => e.dataset.key).join() !== units.map(u => u.key).join()) {
+    setMode('list', units.map(unitHtml).join(''));
+  } else {
+    // Same units in the same order: rebuild only what changed, otherwise just move progress bars and status text.
+    units.forEach((u, i) => {
+      const el = els[i];
+      if (el.dataset.sig !== unitSig(u)) { el.outerHTML = unitHtml(u); return; }
+      if (u.job) { patchProgress(el, u.job); return; }
+      const s = groupStats(u), gp = $('.gprog', el);
+      if (gp) gp.style.setProperty('--p', s.p.toFixed(3));
+      u.jobs.forEach(j => { const r = $(`.vrow[data-job="${CSS.escape(j.id)}"]`, el); if (r) patchProgress(r, j); });
+    });
+  }
+  syncSaveButtons();
+}
+function syncDlButtons() {
+  $$('[data-act="dl"]').forEach(b => {
+    const k = b.dataset.kind, j = jobFor(b.dataset.vid, k), label = k === 'mp3' ? 'MP3' : 'Video';
+    let txt = label;
+    if (j) txt = j.status === 'done' ? label + ' ✓' : j.status === 'error' ? 'Retry ' + label
+      : j.status === 'queued' ? 'Queued' : j.status === 'processing' ? 'Finishing' : Math.round((j.progress || 0) * 100) + '%';
+    $('span', b).textContent = txt;
+    b.classList.toggle('on', !!j && j.status === 'done');
+    b.classList.toggle('busy', !!j && ACTIVE.has(j.status));
+  });
+}
+function runVidSearch() {
+  const q = normQ(DL.q); if (!q || !dlOn()) return;
+  const tok = ++DL.tok;
+  DL.loading = true; DL.sErr = ''; renderVidResults();
+  if (!DL.loaded) loadJobs();
+  searchYT(q, 15).then(r => { if (tok === DL.tok) { DL.results = r.items; DL.playlist = r.playlist; } },
+    e => { if (tok === DL.tok) DL.sErr = errMsg(e); })
+    .then(() => { if (tok === DL.tok) { DL.loading = false; renderVidResults(); } });
+}
+
+/* ---- player ---- */
+const vidSheet = makeSheet('#vidSheet');
+function openVid(id) {
+  const j = DL.jobs.find(x => x.id === id); if (!j || j.status !== 'done') return;
+  stopAudio();
+  const src = esc(fileUrl(j, false));
+  const media = j.kind === 'mp3'
+    ? `${img(j.thumbnail, 'vart')}<audio class="vaudio" controls autoplay preload="metadata" src="${src}"></audio>`
+    : `<video class="vplayer" controls playsinline autoplay preload="metadata"${safeUrl(j.thumbnail) ? ` poster="${esc(j.thumbnail)}"` : ''} src="${src}"></video>`;
+  vidSheet.open(`${media}<h2 class="rtitle">${esc(j.title || 'Video')}</h2>
+    <div class="rmeta">${esc([j.channel, kindLabel(j), statusText(j)].filter(Boolean).join(' · '))}</div>
+    <div class="listen">${saveBtn(j, 'btn')}${safeUrl(j.url) ? `<a class="btn" href="${esc(j.url)}" target="_blank" rel="noopener">YouTube</a>` : ''}</div>`);
+  vidSheet.body.dataset.job = j.id;
+  syncSaveButtons();
+}
+function closeVid() {
+  $$('video, audio', vidSheet.body).forEach(m => { try { m.pause(); m.removeAttribute('src'); m.load(); } catch (e) { /* ignore */ } });
+  vidSheet.close(); vidSheet.body.dataset.job = '';
+}
+
+/* ---- save to this device ----
+   Phones: fetch the file, then hand it to the share sheet (Save Video → Photos, Save to Files).
+   The share sheet needs a fresh tap, so it's two taps: Save (downloads) → Save now (shares).
+   Computers: a normal browser download. */
+function canShareFiles() {
+  try {
+    return matchMedia('(pointer: coarse)').matches && !!navigator.canShare &&
+      navigator.canShare({ files: [new File([''], 'a.mp4', { type: 'video/mp4' })] });
+  } catch (e) { return false; }
+}
+function syncSaveButtons() {
+  $$('[data-act="vsave"]').forEach(b => {
+    const s = saves.get(b.dataset.job);
+    $('span', b).textContent = !s ? 'Save' : s.file ? 'Save now' : Math.round(s.p * 100) + '%';
+    b.classList.toggle('pri', !!(s && s.file));
+  });
+}
+async function saveJob(id) {
+  const j = DL.jobs.find(x => x.id === id); if (!j || j.status !== 'done') return;
+  if (!canShareFiles()) {
+    const a = document.createElement('a');
+    a.href = fileUrl(j, true); a.rel = 'noopener'; a.download = j.filename || '';
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('Downloading to this device'); return;
+  }
+  const s = saves.get(id);
+  if (s && s.file) {
+    try { await navigator.share({ files: [s.file] }); saves.delete(id); }
+    catch (e) { if (e && e.name !== 'AbortError') toast('Couldn’t open the share sheet'); }
+    syncSaveButtons(); return;
+  }
+  if (s) return;   // already fetching
+  const st = { p: 0, file: null }; saves.set(id, st); syncSaveButtons();
+  try {
+    const res = await fetch(fileUrl(j, false), { cache: 'no-store' });
+    if (!res.ok) throw new Error('Error ' + res.status);
+    const total = +res.headers.get('Content-Length') || +j.size || 0;
+    const reader = res.body.getReader(), parts = [];
+    let got = 0, shown = -1;
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      parts.push(value); got += value.length;
+      const pct = total ? Math.floor(got / total * 100) : 0;
+      if (pct !== shown) { shown = pct; st.p = pct / 100; syncSaveButtons(); }
+    }
+    st.file = new File(parts, j.filename || (j.kind === 'mp3' ? 'audio.mp3' : 'video.mp4'), { type: mimeOf(j) });
+    syncSaveButtons(); toast('Ready. Tap “Save now”');
+  } catch (e) { saves.delete(id); syncSaveButtons(); toast(errMsg(e)); }
+}
+
+/* ---- settings ---- */
+async function testDl() {
+  const el = $('#dlStatus'); if (!el) return;
+  if (!dlOn()) { el.textContent = 'Enter the URL and token'; return; }
+  el.textContent = 'Checking…';
+  try {
+    const h = await api('/api/health');
+    el.textContent = ['Connected', h.ytdlp ? 'yt-dlp ' + h.ytdlp : '', h.deno === false ? 'Deno missing' : '', h.ffmpeg === false ? 'ffmpeg missing' : ''].filter(Boolean).join(' · ');
+    loadJobs();
+  } catch (e) { el.textContent = errMsg(e); }
+}
+function dlSettingChanged(k, v) {
+  v = v.trim();
+  if (k === 'url' && v && !/^https?:\/\//i.test(v)) v = 'https://' + v;
+  if (k === 'url') v = v.replace(/\/+$/, '');
+  S.dl[k] = v; save();
+  if (k === 'url') { const i = $('[data-dl="url"]'); if (i) i.value = v; }
+  for (const key of [...memoMap.keys()]) if (key[0] === 'y') memoMap.delete(key);
+  Object.assign(DL, { jobs: [], loaded: false, at: 0, err: '', results: null, sErr: '' });
+  if (cur && cur.kind === 'tab' && cur.tab === 'videos') { renderTop(); guard('render', renderTab); }
+  if (dlOn()) testDl();
 }
 
 /* ======================= Settings ======================= */
@@ -598,6 +999,12 @@ function settingsHtml() {
   return `<h2 class="sh first">Feed</h2>
     <div class="seg" role="group">${[3, 6, 12].map(n => `<button data-act="months" data-v="${n}" class="${s.months === n ? 'on' : ''}" aria-pressed="${s.months === n}">${n} months</button>`).join('')}</div>
     <label class="trow"><span>Compilations</span><span class="switch"><input type="checkbox" data-act="comp" ${s.showCompilations ? 'checked' : ''}><i></i></span></label>
+    <h2 class="sh">Downloads</h2>
+    <p class="hint">Your YouTube download server on Hyperion1 (see <code>server/README.md</code>). Use its https:// Tailscale address.</p>
+    <input class="in" data-dl="url" type="url" placeholder="https://news-dl.…ts.net" aria-label="Download server URL" value="${esc(S.dl.url)}" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <input class="in" data-dl="token" type="password" placeholder="Server token" aria-label="Download server token" value="${esc(S.dl.token)}" autocomplete="off">
+    <div class="seg" role="group" aria-label="Video quality">${QUALITIES.map(([v, l]) => `<button data-act="dlq" data-v="${v}" class="${S.dl.quality === v ? 'on' : ''}" aria-pressed="${S.dl.quality === v}">${l}</button>`).join('')}</div>
+    <div class="srow"><button class="btn" data-act="dltest">Test</button><span class="sub" id="dlStatus"></span></div>
     <h2 class="sh">GitHub sync</h2>
     ${field('token', 'Token', 'password')}${field('owner', 'Owner')}${field('repo', 'Repo')}${field('path', 'Path')}
     <div class="srow"><button class="btn pri" data-act="sync">${y.token ? 'Sync now' : 'Connect'}</button><span class="sub" id="syncStatus">${esc(syncStatusText())}</span></div>
@@ -705,13 +1112,18 @@ function renderTab() {
   const t = cur.tab;
   if (t === 'feed') view.innerHTML = feedHtml();
   else if (t === 'following') view.innerHTML = followingHtml();
+  else if (t === 'videos') {
+    view.innerHTML = videosHtml();
+    renderVidResults(); renderJobs();
+    if (dlOn() && (!DL.loaded || now() - DL.at > 5e3)) loadJobs();
+  }
   else { view.innerHTML = '<div id="findOut"></div>'; renderFind(); }
 }
 /* re-render the visible tab body after data changes (not while typing in Find) */
 function renderCurrent() {
   if (!cur) return;
   updateHeader();
-  if (cur.kind === 'tab' && cur.tab !== 'find') { const y = window.scrollY; guard('render', renderTab); window.scrollTo(0, y); }
+  if (cur.kind === 'tab' && cur.tab !== 'find' && cur.tab !== 'videos') { const y = window.scrollY; guard('render', renderTab); window.scrollTo(0, y); }
   else if (cur.kind === 'artist') renderDisco();
   if (setSheet.isOpen) updateSyncStatus();
 }
@@ -767,13 +1179,41 @@ document.addEventListener('click', e => {
   if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); nav(a.getAttribute('href').slice(1)); return; }
   const el = e.target.closest('[data-act]'); if (!el) return;
   const d = el.dataset;
+  if (el.closest('summary')) e.preventDefault();   // buttons in a playlist row shouldn't expand/collapse it
   switch (d.act) {
     case 'close':
-      if (setSheet.el.contains(el)) setSheet.close(); else goBack(cur && cur.kind === 'artist' ? cur.hash : lastTab);
+      if (setSheet.el.contains(el)) setSheet.close();
+      else if (vidSheet.el.contains(el)) closeVid();
+      else goBack(cur && cur.kind === 'artist' ? cur.hash : lastTab);
       break;
+    /* downloads */
+    case 'dl': startDownload(d.vid, d.kind); break;
+    case 'pldl': downloadPlaylist(d.kind); break;
+    case 'plretry': retryPlaylist(d.pid, d.kind); break;
+    case 'vplay': openVid(d.job); break;
+    case 'vsave': saveJob(d.job); break;
+    case 'vretry': retryJob(d.job); break;
+    case 'vreload': DL.loaded = false; renderJobs(); loadJobs(); break;
+    case 'vsearch': runVidSearch(); break;
+    case 'ytsearch':
+      DL.q = d.q || ''; DL.results = null; DL.playlist = null;
+      nav('videos'); runVidSearch(); break;
+    case 'vdel': case 'pldel': {
+      // two taps: the first arms the button for 3 seconds
+      if (el.dataset.armed) { if (d.act === 'vdel') deleteJob(d.job); else deletePlaylist(d.pid, d.kind); break; }
+      const sp = $('span', el), old = sp.textContent;
+      el.dataset.armed = '1'; el.classList.add('warn'); sp.textContent = 'Confirm';
+      setTimeout(() => { if (el.isConnected) { delete el.dataset.armed; el.classList.remove('warn'); sp.textContent = old; } }, 3000);
+      break;
+    }
+    case 'dlq':
+      S.dl.quality = d.v; save();
+      $$('[data-act="dlq"]').forEach(b => { b.classList.toggle('on', b === el); b.setAttribute('aria-pressed', b === el); });
+      break;
+    case 'dltest': testDl(); break;
     case 'back': goBack(lastTab); break;
     case 'reload': location.reload(); break;
-    case 'settings': setSheet.open(settingsHtml()); break;
+    case 'settings': setSheet.open(settingsHtml()); if (dlOn()) testDl(); break;
     case 'refresh': refreshAll(true); syncNow(); break;
     case 'markall':
       feedItems().forEach(x => addSeen(x.id)); changed();
@@ -813,16 +1253,31 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const k = e.target.dataset && e.target.dataset.sync;
   if (k) { S.sync[k] = e.target.value.trim(); save(); }
+  const k2 = e.target.dataset && e.target.dataset.dl;
+  if (k2) dlSettingChanged(k2, e.target.value);
+});
+let vqTimer;
+document.addEventListener('input', e => {
+  if (e.target.id !== 'vq') return;
+  DL.q = e.target.value; clearTimeout(vqTimer);
+  if (!DL.q.trim()) { DL.tok++; DL.results = null; DL.playlist = null; DL.sErr = ''; DL.loading = false; renderVidResults(); }
+  else if (looksUrl(DL.q)) vqTimer = setTimeout(runVidSearch, 300);   // pasted link: look it up right away
 });
 document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'vq') { e.preventDefault(); clearTimeout(vqTimer); runVidSearch(); e.target.blur(); return; }
   if (e.key !== 'Escape') return;
-  if (setSheet.isOpen) setSheet.close(); else if (relOpen) goBack(cur ? cur.hash : 'feed');
+  if (setSheet.isOpen) setSheet.close(); else if (vidSheet.isOpen) closeVid(); else if (relOpen) goBack(cur ? cur.hash : 'feed');
 });
+document.addEventListener('toggle', e => {
+  const g = e.target;
+  if (g.classList && g.classList.contains('vgroup')) { if (g.open) openGroups.add(g.dataset.key); else openGroups.delete(g.dataset.key); }
+}, true);
 document.addEventListener('error', e => { if (e.target && e.target.tagName === 'IMG') e.target.style.visibility = 'hidden'; }, true);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') return;
+  if (document.visibilityState !== 'visible') { clearTimeout(pollTimer); return; }
   refreshAll(false);
   if (!S.sync.lastAt || now() - S.sync.lastAt > 60e3) syncNow();
+  if (dlOn() && ((cur && cur.tab === 'videos') || DL.jobs.some(j => ACTIVE.has(j.status)))) loadJobs();
 });
 setInterval(updateSyncStatus, 30e3);
 
@@ -833,4 +1288,5 @@ setInterval(updateSyncStatus, 30e3);
   updateBadge();
   refreshAll(false);
   syncNow();
+  if (dlOn()) loadJobs();   // shows active downloads on the Videos tab badge
 })();
