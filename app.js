@@ -84,7 +84,9 @@ function blank() {
     follows: [], unfollowed: {}, seen: [], cache: {}, lastRefresh: 0,
     settings: { months: 6, showCompilations: false }, settingsAt: 0,
     sync: { ...DEFAULT_SYNC }, suggest: null,
-    dl: { url: '', token: '', quality: '1080' }   // YouTube download server; device-only, never synced
+    // YouTube download server; device-only, never synced.
+    // mine: jobs started on this device (they come straight here); saved/got: already on this device.
+    dl: { url: '', token: '', quality: '1080', keep: false, mine: [], saved: [], got: [] }
   };
 }
 const QUALITIES = [['480', '480p'], ['720', '720p'], ['1080', '1080p'], ['best', 'Best']];
@@ -96,6 +98,8 @@ function normalize(o) {
   s.sync = { ...b.sync, ...(o.sync || {}) };
   s.dl = { ...b.dl, ...(o.dl || {}) };
   if (!QUALITIES.some(q => q[0] === s.dl.quality)) s.dl.quality = '1080';
+  s.dl.keep = s.dl.keep === true;
+  ['mine', 'saved', 'got'].forEach(k => { s.dl[k] = Array.isArray(s.dl[k]) ? s.dl[k].map(String) : []; });
   s.follows = (Array.isArray(o.follows) ? o.follows : []).filter(f => f && f.id != null)
     .map(f => ({ id: String(f.id), name: f.name || '', picture: f.picture || '', followedAt: +f.followedAt || now() }));
   s.unfollowed = {};
@@ -622,6 +626,7 @@ const dlOn = () => !!(S.dl.url && S.dl.token);
 const dlBase = () => S.dl.url.trim().replace(/\/+$/, '');
 const looksUrl = q => /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\//i.test(q.trim()) || /^https?:\/\//i.test(q.trim());
 const normQ = q => { q = q.trim(); return looksUrl(q) && !/^https?:\/\//i.test(q) ? 'https://' + q : q; };
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const clock = s => { s = Math.round(+s || 0); return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : mmss(s); };
 function fmtSize(b) {
   b = +b || 0;
@@ -674,14 +679,27 @@ async function loadJobs() {
     DL.err = '';
     if (wasLoaded) DL.jobs.forEach(j => {
       const p = before.get(j.id);
-      if (p && p !== j.status && j.status === 'done') toast('Downloaded: ' + (j.title || 'video'));
+      if (p && p !== j.status && j.status === 'done' && !mine.has(j.id)) toast('Downloaded: ' + (j.title || 'video'));
       if (p && p !== j.status && j.status === 'error') toast('Download failed: ' + (j.title || 'video'));
     });
+    pruneLocal();
   } catch (e) { DL.err = errMsg(e); }
   DL.loaded = true; DL.at = now();
   afterJobs();
 }
-function afterJobs() { renderJobs(); syncDlButtons(); schedulePoll(); }
+function afterJobs() { renderJobs(); syncDlButtons(); schedulePoll(); pullNext(); }
+
+/* ---- which downloads belong to this device ---- */
+const mine = new Set(S.dl.mine), savedHere = new Set(S.dl.saved), gotHere = new Set(S.dl.got);
+function persistLocal() {
+  S.dl.mine = [...mine].slice(-3000); S.dl.saved = [...savedHere].slice(-3000); S.dl.got = [...gotHere].slice(-3000); save();
+}
+function markMine(jobs) { jobs.forEach(j => { mine.add(j.id); savedHere.delete(j.id); }); persistLocal(); }
+function pruneLocal() {   // forget jobs the server no longer has
+  const live = new Set(DL.jobs.map(j => j.id));
+  [mine, savedHere].forEach(set => set.forEach(id => { if (!live.has(id)) set.delete(id); }));
+  persistLocal();
+}
 function schedulePoll() {
   clearTimeout(pollTimer);
   if (!dlOn() || document.visibilityState !== 'visible' || !DL.jobs.some(j => ACTIVE.has(j.status))) return;
@@ -699,15 +717,19 @@ const jobFor = (vid, kind) => DL.jobs.filter(j => j.videoId === vid && j.kind ==
 async function startDownload(vid, kind) {
   const it = ytIdx.get(vid); if (!it) return;
   const j = jobFor(vid, kind);
-  if (j && j.status === 'done') { toast('Already in Videos'); return; }
+  if (j && j.status === 'done') {   // already on the server (e.g. started on another device): bring it here
+    markMine([j]); afterJobs(); toast('Saving to this device'); return;
+  }
   if (j && ACTIVE.has(j.status)) return;
   try {
-    if (j) upsertJob((await api(`/api/downloads/${enc(j.id)}/retry`, { method: 'POST' })).job);
+    let job;
+    if (j) job = (await api(`/api/downloads/${enc(j.id)}/retry`, { method: 'POST' })).job;
     else {
       const body = { url: it.url, kind, title: it.title, channel: it.channel, thumbnail: it.thumbnail, duration: it.duration };
       if (kind === 'video') body.quality = S.dl.quality;
-      upsertJob((await api('/api/downloads', { method: 'POST', body: JSON.stringify(body) })).job);
+      job = (await api('/api/downloads', { method: 'POST', body: JSON.stringify(body) })).job;
     }
+    markMine([job]); upsertJob(job);
     toast(kind === 'mp3' ? 'Downloading MP3' : 'Downloading video');
   } catch (e) { toast(errMsg(e)); }
 }
@@ -718,8 +740,9 @@ async function downloadPlaylist(kind) {
     if (kind === 'video') body.quality = S.dl.quality;
     const r = await api('/api/playlists', { method: 'POST', body: JSON.stringify(body) });
     (r.jobs || []).forEach(j => { const i = DL.jobs.findIndex(x => x.id === j.id); if (i >= 0) DL.jobs[i] = j; else DL.jobs.unshift(j); });
+    markMine(r.jobs || []);
     afterJobs();
-    toast(r.added ? `Downloading ${r.added} ${kind === 'mp3' ? 'MP3s' : 'videos'}` : 'Already downloaded');
+    toast(r.added ? `Downloading ${r.added} ${kind === 'mp3' ? 'MP3s' : 'videos'}` : 'Saving to this device');
   } catch (e) { toast(errMsg(e)); }
 }
 async function retryPlaylist(pid, kind) {
@@ -741,13 +764,13 @@ async function deletePlaylist(pid, kind) {
 async function retryJob(id) {
   try { upsertJob((await api(`/api/downloads/${enc(id)}/retry`, { method: 'POST' })).job); } catch (e) { toast(errMsg(e)); }
 }
-async function deleteJob(id) {
+async function deleteJob(id, quiet) {
   try {
     await api(`/api/downloads/${enc(id)}`, { method: 'DELETE' });
     DL.jobs = DL.jobs.filter(j => j.id !== id); saves.delete(id);
     if (vidSheet.isOpen && vidSheet.body.dataset.job === id) closeVid();
-    afterJobs(); toast('Removed');
-  } catch (e) { toast(errMsg(e)); }
+    afterJobs(); if (!quiet) toast('Removed');
+  } catch (e) { if (!quiet) toast(errMsg(e)); }
 }
 
 /* ---- markup ---- */
@@ -787,7 +810,7 @@ const skelVid = n => Array.from({ length: n }, () => '<div class="vrow"><span cl
 
 /* ---- rendering ---- */
 function videosHtml() {
-  if (!dlOn()) return `<div class="empty"><span>Download YouTube videos and MP3s to Hyperion1, then play or save them on any device.</span><button class="btn pri" data-act="settings">Connect server</button></div>`;
+  if (!dlOn()) return `<div class="empty"><span>Download YouTube videos and MP3s straight to this device.</span><button class="btn pri" data-act="settings">Connect server</button></div>`;
   return '<div id="vres"></div><section><h2 class="sec">Downloads</h2><div class="vlist" id="vjobs"></div></section>';
 }
 function renderVidResults() {
@@ -800,7 +823,7 @@ function renderVidResults() {
   else if (DL.playlist) {
     const p = DL.playlist, n = p.count || DL.results.length;
     box.innerHTML = `<h2 class="sec">Playlist</h2><div class="plcard">
-      <span class="vthumb">${img(DL.results[0].thumbnail)}<em class="vdur">${n} videos</em></span>
+      <span class="vthumb">${img(DL.results[0].thumbnail)}<em class="vdur">${plural(n, 'video')}</em></span>
       <div class="meta"><span class="t2">${esc(p.title || 'Playlist')}</span><span class="ar">${esc(p.channel || '')}</span>
       <div class="vact">${dbtn('pldl', 'All as Video', 'dl', 'data-kind="video"', 'pri')}${dbtn('pldl', 'All as MP3', 'dl', 'data-kind="mp3"', 'pri')}</div></div></div>
       <h2 class="sec">Videos</h2><div class="vlist">${DL.results.map(ytRow).join('')}</div>`;
@@ -828,13 +851,13 @@ function groupStats(g) {
   return { n, ...c, p: n ? p / n : 0 };
 }
 function groupStatus(s) {
-  return [`${s.done} of ${s.n} done`, s.active ? `${s.active} to go` : '', s.error ? `${s.error} failed` : ''].filter(Boolean).join(' · ');
+  return [s.done ? `${s.done} of ${s.n} done` : '', s.active ? `${s.active} to go` : '', s.error ? `${s.error} failed` : ''].filter(Boolean).join(' · ');
 }
 function groupHtml(g) {
   const s = groupStats(g), pa = `data-pid="${esc(g.pid)}" data-kind="${esc(g.kind)}"`;
   const acts = (s.error ? dbtn('plretry', 'Retry failed', '', pa, 'pri') : '') + dbtn('pldel', s.active ? 'Cancel all' : 'Remove all', '', pa);
   return `<details class="vgroup" data-key="${esc(g.key)}" data-sig="${esc(unitSig(g))}"${openGroups.has(g.key) ? ' open' : ''}>
-    <summary class="vrow"><span class="vthumb">${img((g.jobs[0] || {}).thumbnail)}<em class="vdur">${s.n} videos</em></span>
+    <summary class="vrow"><span class="vthumb">${img((g.jobs[0] || {}).thumbnail)}<em class="vdur">${plural(s.n, 'video')}</em></span>
       <div class="meta"><span class="t2">${esc(g.title || 'Playlist')}</span><span class="ar more">Playlist</span>
         <span class="sub"><em class="badge">${esc(kindLabel(g.jobs[0] || g))}</em><span class="vstat gstat${s.error ? ' err' : ''}">${esc(groupStatus(s))}</span></span>
         ${s.active ? `<i class="vprog gprog" style="--p:${s.p.toFixed(3)}"></i>` : ''}
@@ -873,11 +896,12 @@ function renderJobs() {
 function syncDlButtons() {
   $$('[data-act="dl"]').forEach(b => {
     const k = b.dataset.kind, j = jobFor(b.dataset.vid, k), label = k === 'mp3' ? 'MP3' : 'Video';
-    let txt = label;
-    if (j) txt = j.status === 'done' ? label + ' ✓' : j.status === 'error' ? 'Retry ' + label
+    const s = j && saves.get(j.id), got = gotHere.has(b.dataset.vid + '|' + k);
+    let txt = got && !j ? label + ' ✓' : label;
+    if (j) txt = s ? (s.file ? 'Ready' : 'Saving ' + Math.round(s.p * 100) + '%') : j.status === 'done' ? label + ' ✓' : j.status === 'error' ? 'Retry ' + label
       : j.status === 'queued' ? 'Queued' : j.status === 'processing' ? 'Finishing' : Math.round((j.progress || 0) * 100) + '%';
     $('span', b).textContent = txt;
-    b.classList.toggle('on', !!j && j.status === 'done');
+    b.classList.toggle('on', (!!j && j.status === 'done') || (got && !j));
     b.classList.toggle('busy', !!j && ACTIVE.has(j.status));
   });
 }
@@ -911,15 +935,20 @@ function closeVid() {
   vidSheet.close(); vidSheet.body.dataset.job = '';
 }
 
-/* ---- save to this device ----
-   Phones: fetch the file, then hand it to the share sheet (Save Video → Photos, Save to Files).
-   The share sheet needs a fresh tap, so it's two taps: Save (downloads) → Save now (shares).
-   Computers: a normal browser download. */
+/* ---- straight to this device ----
+   Downloads started here come to this device by themselves once Hyperion1 has them, and the server's
+   copy is deleted afterwards (unless "Keep a copy on Hyperion1" is on).
+   Phones: the file is pulled into the app, then one tap on the save bar opens the share sheet for
+   everything ready (Save Video → Photos, Save to Files). iOS only opens it from a tap.
+   Computers: it's saved to Downloads automatically. */
+let shareable = null;
 function canShareFiles() {
+  if (shareable !== null) return shareable;
   try {
-    return matchMedia('(pointer: coarse)').matches && !!navigator.canShare &&
+    shareable = matchMedia('(pointer: coarse)').matches && !!navigator.canShare &&
       navigator.canShare({ files: [new File([''], 'a.mp4', { type: 'video/mp4' })] });
-  } catch (e) { return false; }
+  } catch (e) { shareable = false; }
+  return shareable;
 }
 function syncSaveButtons() {
   $$('[data-act="vsave"]').forEach(b => {
@@ -928,25 +957,11 @@ function syncSaveButtons() {
     b.classList.toggle('pri', !!(s && s.file));
   });
 }
-async function saveJob(id) {
-  const j = DL.jobs.find(x => x.id === id); if (!j || j.status !== 'done') return;
-  if (!canShareFiles()) {
-    const a = document.createElement('a');
-    a.href = fileUrl(j, true); a.rel = 'noopener'; a.download = j.filename || '';
-    document.body.appendChild(a); a.click(); a.remove();
-    toast('Downloading to this device'); return;
-  }
-  const s = saves.get(id);
-  if (s && s.file) {
-    try { await navigator.share({ files: [s.file] }); saves.delete(id); }
-    catch (e) { if (e && e.name !== 'AbortError') toast('Couldn’t open the share sheet'); }
-    syncSaveButtons(); return;
-  }
-  if (s) return;   // already fetching
-  const st = { p: 0, file: null }; saves.set(id, st); syncSaveButtons();
+async function fetchToDevice(j) {
+  const st = { p: 0, file: null }; saves.set(j.id, st); syncSaveButtons();
   try {
     const res = await fetch(fileUrl(j, false), { cache: 'no-store' });
-    if (!res.ok) throw new Error('Error ' + res.status);
+    if (!res.ok) throw new Error(res.status === 404 ? 'File is gone from the server' : 'Error ' + res.status);
     const total = +res.headers.get('Content-Length') || +j.size || 0;
     const reader = res.body.getReader(), parts = [];
     let got = 0, shown = -1;
@@ -954,11 +969,92 @@ async function saveJob(id) {
       const { done, value } = await reader.read(); if (done) break;
       parts.push(value); got += value.length;
       const pct = total ? Math.floor(got / total * 100) : 0;
-      if (pct !== shown) { shown = pct; st.p = pct / 100; syncSaveButtons(); }
+      if (pct !== shown) { shown = pct; st.p = pct / 100; syncSaveButtons(); syncDlButtons(); }
     }
     st.file = new File(parts, j.filename || (j.kind === 'mp3' ? 'audio.mp3' : 'video.mp4'), { type: mimeOf(j) });
-    syncSaveButtons(); toast('Ready. Tap “Save now”');
-  } catch (e) { saves.delete(id); syncSaveButtons(); toast(errMsg(e)); }
+    syncSaveButtons(); syncDlButtons(); renderSaveBar();
+    return st.file;
+  } catch (e) { saves.delete(j.id); syncSaveButtons(); throw e; }
+}
+function downloadBlob(file) {
+  const u = URL.createObjectURL(file), a = document.createElement('a');
+  a.href = u; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 120e3);
+}
+/* The files are on this device now: remember that, and clear them off the server unless keeping copies. */
+function finishSaved(ids) {
+  ids.forEach(id => {
+    const j = DL.jobs.find(x => x.id === id);
+    if (j && j.videoId) gotHere.add(j.videoId + '|' + j.kind);
+    saves.delete(id); mine.delete(id);
+    if (S.dl.keep) savedHere.add(id); else deleteJob(id, true);
+  });
+  persistLocal(); syncSaveButtons(); syncDlButtons(); renderSaveBar(); pullNext();
+}
+function shareFiles(ids) {   // must run straight from a tap (no await before navigator.share)
+  const files = ids.map(id => saves.get(id) && saves.get(id).file).filter(Boolean);
+  if (!files.length) return;
+  navigator.share({ files }).then(() => finishSaved(ids),
+    e => { if (e && e.name !== 'AbortError') toast('Couldn’t open the share sheet'); });
+}
+async function saveJob(id) {   // the per-row Save button
+  const j = DL.jobs.find(x => x.id === id); if (!j || j.status !== 'done') return;
+  const s = saves.get(id);
+  if (s && !s.file) return;   // already coming
+  if (canShareFiles()) {
+    if (s) { shareFiles([id]); return; }
+    try { await fetchToDevice(j); toast('Ready. Tap “Save now”'); } catch (e) { toast(errMsg(e)); }
+    return;
+  }
+  try { downloadBlob((s && s.file) || await fetchToDevice(j)); finishSaved([id]); toast('Saved to Downloads'); }
+  catch (e) { toast(errMsg(e)); }
+}
+
+/* Pull finished downloads that belong to this device, one at a time.
+   Phones hold at most ~700 MB in memory before the save bar has to be tapped. */
+let pulling = false;
+const heldBytes = () => [...saves.values()].reduce((n, s) => n + (s.file ? s.file.size : 0), 0);
+const byOrder = (a, b) => (a.createdAt || 0) - (b.createdAt || 0) || (a.playlistIndex || 0) - (b.playlistIndex || 0);
+async function pullNext() {
+  if (pulling || !dlOn() || document.visibilityState !== 'visible') return;
+  const next = DL.jobs.filter(j => j.status === 'done' && mine.has(j.id) && !savedHere.has(j.id) && !saves.has(j.id)).sort(byOrder)[0];
+  if (!next) return;
+  const held = heldBytes();
+  if (held && held + (+next.size || 0) > (canShareFiles() ? 700e6 : 4e9)) return;
+  pulling = true;
+  try {
+    const f = await fetchToDevice(next);
+    if (!canShareFiles()) { downloadBlob(f); finishSaved([next.id]); toast('Saved to Downloads: ' + (next.title || f.name)); }
+  } catch (e) {
+    mine.delete(next.id); persistLocal();   // stop retrying this one; its Save button still works
+    toast(errMsg(e));
+  }
+  pulling = false;
+  pullNext();
+}
+
+/* Save bar (phones): "12 ready · Save 12 MP3s". Videos and MP3s go in separate batches so
+   Photos ("Save Videos") shows up for videos; big batches are split. */
+function readyBatch() {
+  const ready = DL.jobs.filter(j => saves.get(j.id) && saves.get(j.id).file);
+  if (!ready.length) return { batch: [], total: 0 };
+  const kind = ready.some(j => j.kind === 'video') ? 'video' : 'mp3', batch = [];
+  let size = 0;
+  for (const j of ready.filter(x => x.kind === kind).sort(byOrder)) {
+    const f = saves.get(j.id).file;
+    if (batch.length && (batch.length >= 40 || size + f.size > 1.2e9)) break;
+    batch.push(j.id); size += f.size;
+  }
+  return { batch, kind, total: ready.length };
+}
+function renderSaveBar() {
+  const bar = $('#savebar'); if (!bar) return;
+  const { batch, kind, total } = canShareFiles() ? readyBatch() : { batch: [] };
+  document.body.classList.toggle('hasbar', !!batch.length);
+  bar.hidden = !batch.length;
+  if (!batch.length) return;
+  const n = batch.length, what = kind === 'mp3' ? (n === 1 ? 'MP3' : n + ' MP3s') : (n === 1 ? 'video' : n + ' videos');
+  bar.innerHTML = `<span>${total} ready on this phone</span><button class="btn pri" data-act="savebar">Save ${what}</button>`;
 }
 
 /* ---- settings ---- */
@@ -1000,10 +1096,11 @@ function settingsHtml() {
     <div class="seg" role="group">${[3, 6, 12].map(n => `<button data-act="months" data-v="${n}" class="${s.months === n ? 'on' : ''}" aria-pressed="${s.months === n}">${n} months</button>`).join('')}</div>
     <label class="trow"><span>Compilations</span><span class="switch"><input type="checkbox" data-act="comp" ${s.showCompilations ? 'checked' : ''}><i></i></span></label>
     <h2 class="sh">Downloads</h2>
-    <p class="hint">Your YouTube download server on Hyperion1 (see <code>server/README.md</code>). Use its https:// Tailscale address.</p>
+    <p class="hint">Hyperion1 does the downloading (setup: <code>server/README.md</code>), then files come straight to this device. Use the server’s https:// Tailscale address.</p>
     <input class="in" data-dl="url" type="url" placeholder="https://news-dl.…ts.net" aria-label="Download server URL" value="${esc(S.dl.url)}" autocomplete="off" autocapitalize="off" spellcheck="false">
     <input class="in" data-dl="token" type="password" placeholder="Server token" aria-label="Download server token" value="${esc(S.dl.token)}" autocomplete="off">
     <div class="seg" role="group" aria-label="Video quality">${QUALITIES.map(([v, l]) => `<button data-act="dlq" data-v="${v}" class="${S.dl.quality === v ? 'on' : ''}" aria-pressed="${S.dl.quality === v}">${l}</button>`).join('')}</div>
+    <label class="trow"><span>Keep a copy on Hyperion1</span><span class="switch"><input type="checkbox" data-act="dlkeep" ${S.dl.keep ? 'checked' : ''}><i></i></span></label>
     <div class="srow"><button class="btn" data-act="dltest">Test</button><span class="sub" id="dlStatus"></span></div>
     <h2 class="sh">GitHub sync</h2>
     ${field('token', 'Token', 'password')}${field('owner', 'Owner')}${field('repo', 'Repo')}${field('path', 'Path')}
@@ -1211,6 +1308,8 @@ document.addEventListener('click', e => {
       $$('[data-act="dlq"]').forEach(b => { b.classList.toggle('on', b === el); b.setAttribute('aria-pressed', b === el); });
       break;
     case 'dltest': testDl(); break;
+    case 'dlkeep': S.dl.keep = el.checked; save(); break;
+    case 'savebar': { const { batch } = readyBatch(); shareFiles(batch); break; }
     case 'back': goBack(lastTab); break;
     case 'reload': location.reload(); break;
     case 'settings': setSheet.open(settingsHtml()); if (dlOn()) testDl(); break;
@@ -1277,7 +1376,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') { clearTimeout(pollTimer); return; }
   refreshAll(false);
   if (!S.sync.lastAt || now() - S.sync.lastAt > 60e3) syncNow();
-  if (dlOn() && ((cur && cur.tab === 'videos') || DL.jobs.some(j => ACTIVE.has(j.status)))) loadJobs();
+  if (dlOn() && ((cur && cur.tab === 'videos') || DL.jobs.some(j => ACTIVE.has(j.status)) || mine.size)) loadJobs();
 });
 setInterval(updateSyncStatus, 30e3);
 

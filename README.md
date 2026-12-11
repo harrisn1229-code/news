@@ -26,13 +26,15 @@ Artists can be added by editing the file: `{id, name}` is enough (id is the Deez
 
 ## Videos (YouTube downloads)
 
-The Videos tab downloads YouTube videos (MP4) and audio (MP3), one at a time or whole playlists. A static page can't fetch YouTube itself, so the downloading is done by a small yt-dlp server on Hyperion1 (`server/`, Docker + Tailscale HTTPS). Setup steps are in `server/README.md`.
+The Videos tab downloads YouTube videos (MP4) and audio (MP3), one at a time or whole playlists, straight to the device you tap on. A static page can't fetch YouTube itself, so a small yt-dlp server on Hyperion1 (`server/`, Docker + Tailscale HTTPS) does the downloading in the background. Setup steps are in `server/README.md`.
 
-- **Settings → Downloads**: server URL (`https://news-dl.<tailnet>.ts.net`), token, video quality (480p / 720p / 1080p / Best). Stored on this device only, never synced.
-- **Videos tab**: search YouTube or paste a video or playlist link. Playlists get **All as Video** / **All as MP3**. Downloads show live progress; a playlist is grouped into one row.
-- **Release sheet**: shows the top YouTube matches for the release with Video / MP3 buttons. **Artist page**: a Videos button searches YouTube for the artist.
-- **Play** streams from the NAS. **Save** puts a copy on the device: on iPhone it downloads, then **Save now** opens the share sheet (Save Video to Photos, or Save to Files); on a Mac it's a normal download.
-- Files stay on the NAS in `Videos/` and `Audio/` (by channel, or by playlist with track numbers), so Jellyfin can index them.
+- **Straight to the device**: anything started on a device comes to that device once the server has it, and the server's copy is then deleted.
+  - iPhone: a bar appears ("12 ready on this phone · Save 12 MP3s"); one tap opens the share sheet for the whole batch (Save Videos → Photos, Save to Files). iOS only opens it from a tap. Videos and MP3s are separate batches.
+  - Mac: saved to Downloads automatically.
+- **Settings → Downloads**: server URL (`https://news-dl.<tailnet>.ts.net`), token, video quality (480p / 720p / 1080p / Best), and **Keep a copy on Hyperion1** (off by default; on = also build a library on the NAS for Jellyfin). Stored on this device only, never synced.
+- **Videos tab**: search YouTube or paste a video or playlist link. Playlists get **All as Video** / **All as MP3**. Progress is live; a playlist is grouped into one row.
+- **Release sheet**: top YouTube matches for the release with Video / MP3 buttons. **Artist page**: a Videos button searches YouTube for the artist.
+- Items still on the server can be played (streamed) or saved again from the list.
 
 ## Files
 

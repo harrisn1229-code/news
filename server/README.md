@@ -1,6 +1,6 @@
 # news-dl
 
-Small self-hosted YouTube download server for the News app. Personal use only: download things you have the right to keep.
+Small self-hosted YouTube download server for the News app. It does the downloading; the app then pulls each file straight to the phone or Mac that asked for it and deletes the server's copy (unless "Keep a copy on Hyperion1" is on in the app). Personal use only: download things you have the right to keep.
 
 ## Setup (UGREEN NAS)
 
@@ -17,7 +17,7 @@ Small self-hosted YouTube download server for the News app. Personal use only: d
    - URL is `https://news-dl.<tailnet>.ts.net` (see the Tailscale machines list).
    - Paste it and the token into News > Settings > Downloads.
    - LAN test: `http://<nas-ip>:8765/api/health?t=<TOKEN>`
-5. **Jellyfin** (optional): add `DOWNLOAD_PATH` as a library. Files are in `Videos/` and `Audio/`, organised by channel.
+5. **Jellyfin** (optional, with "Keep a copy" on): add `DOWNLOAD_PATH` as a library. Files are in `Videos/` and `Audio/`, organised by channel.
 
 ## Playlists
 
